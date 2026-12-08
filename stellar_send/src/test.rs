@@ -1701,3 +1701,58 @@ fn test_execute_subscription_at_max_fee_skips_zero_net_transfer() {
     // Payer debited full 1_000 gross (fee + net legs combined).
     assert_eq!(token_client.balance(&payer), 9_000);
 }
+
+#[test]
+fn test_batch_payment_rejects_duplicate_recipients() {
+    let (env, client, admin, fee_collector, token, token_admin) = setup();
+    client.initialize(&admin, &100u32, &fee_collector);
+
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    mint(&env, &token, &token_admin, &sender, 10_000);
+
+    let mut payments = soroban_sdk::Vec::new(&env);
+    payments.push_back((recipient.clone(), 500i128));
+    payments.push_back((recipient.clone(), 500i128));
+
+    let result = client.try_send_batch_payment(&sender, &token, &payments);
+    assert_eq!(result, Err(Ok(StellarSendError::DuplicateRecipient)));
+    assert_eq!(TokenClient::new(&env, &token).balance(&sender), 10_000);
+}
+
+#[test]
+fn test_subscription_cancel_refunds_prepaid_balance() {
+    let (env, client, admin, fee_collector, token, token_admin) = setup();
+    client.initialize(&admin, &1_000u32, &fee_collector); // 10% fee
+
+    let payer = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    mint(&env, &token, &token_admin, &payer, 5_000);
+    let token_client = TokenClient::new(&env, &token);
+
+    let start = env.ledger().timestamp();
+    let id = client.create_subscription(
+        &payer,
+        &recipient,
+        &token,
+        &1_000i128,
+        &600u64,
+        &start,
+        &None,
+        &None,
+    );
+
+    // Prepay 3 periods (3_000), execute 1 period (1_000), then cancel.
+    let prepaid = client.prepay_subscription(&id, &3u32);
+    assert_eq!(prepaid, 3_000);
+    assert_eq!(token_client.balance(&payer), 2_000);
+
+    let net = client.execute_subscription(&id);
+    assert_eq!(net, 900);
+
+    client.cancel_subscription(&id);
+    // Remaining 2_000 prepaid balance must be refunded to payer.
+    assert_eq!(token_client.balance(&payer), 4_000);
+    assert_eq!(token_client.balance(&client.address), 0);
+}
+

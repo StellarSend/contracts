@@ -74,4 +74,7 @@ pub enum StellarSendError {
     /// sequence number, or querying before the transaction that would
     /// have created it has confirmed).
     PaymentRecordNotFound = 25,
+
+    /// A batch payment contained a duplicate recipient address (#84).
+    DuplicateRecipient = 26,
 }

@@ -147,6 +147,10 @@ impl EscrowContract {
             return Err(EscrowError::Unauthorized);
         }
 
+        if is_arbiter {
+            escrow.beneficiary.require_auth();
+        }
+
         escrow.status = EscrowStatus::Released;
         env.storage().persistent().set(&(KEY_ESCROW, escrow_id), &escrow);
 

@@ -101,6 +101,8 @@ pub struct Subscription {
     pub expiry_time: Option<u64>,
     /// Count of successful executions so far.
     pub executions_count: u32,
+    /// Prepaid balance deposited by the payer ahead of scheduled executions (#91).
+    pub prepaid_balance: i128,
 }
 
 #[contractimpl]
@@ -168,6 +170,7 @@ impl StellarSendContract {
             max_executions,
             expiry_time,
             executions_count: 0,
+            prepaid_balance: 0,
         };
 
         env.storage().persistent().set(&(KEY_SUB, id), &sub);
@@ -190,9 +193,44 @@ impl StellarSendContract {
         Ok(id)
     }
 
-    /// Cancel a subscription.  Only the payer may cancel.  Idempotent calls
-    /// on an already-cancelled subscription return `SubscriptionInactive`.
+    /// Prepay `periods` future executions of an active subscription into the
+    /// contract so `execute_subscription` can draw from escrow without needing
+    /// an open token allowance (#91).
+    pub fn prepay_subscription(env: Env, id: u64, periods: u32) -> Result<i128, StellarSendError> {
+        let _guard = crate::reentrancy::ReentrancyGuard::new(&env);
+        let mut sub = Self::load_subscription(&env, id)?;
+        sub.payer.require_auth();
+
+        if !sub.active {
+            return Err(StellarSendError::SubscriptionInactive);
+        }
+        if periods == 0 {
+            return Err(StellarSendError::InvalidAmount);
+        }
+
+        let deposit = sub
+            .amount
+            .checked_mul(periods as i128)
+            .ok_or(StellarSendError::ArithmeticOverflow)?;
+        sub.prepaid_balance = sub
+            .prepaid_balance
+            .checked_add(deposit)
+            .ok_or(StellarSendError::ArithmeticOverflow)?;
+        let new_balance = sub.prepaid_balance;
+
+        env.storage().persistent().set(&(KEY_SUB, id), &sub);
+
+        let token_client = token::Client::new(&env, &sub.token);
+        token_client.transfer(&sub.payer, &env.current_contract_address(), &deposit);
+
+        Ok(new_balance)
+    }
+
+    /// Cancel a subscription and refund any unused prepaid balance back to the
+    /// payer (#91).  Only the payer may cancel.  Idempotent calls on an
+    /// already-cancelled subscription return `SubscriptionInactive`.
     pub fn cancel_subscription(env: Env, id: u64) -> Result<(), StellarSendError> {
+        let _guard = crate::reentrancy::ReentrancyGuard::new(&env);
         let mut sub = Self::load_subscription(&env, id)?;
         sub.payer.require_auth();
 
@@ -200,8 +238,15 @@ impl StellarSendContract {
             return Err(StellarSendError::SubscriptionInactive);
         }
 
+        let refund = sub.prepaid_balance;
         sub.active = false;
+        sub.prepaid_balance = 0;
         env.storage().persistent().set(&(KEY_SUB, id), &sub);
+
+        if refund > 0 {
+            let token_client = token::Client::new(&env, &sub.token);
+            token_client.transfer(&env.current_contract_address(), &sub.payer, &refund);
+        }
 
         crate::events::emit_subscription_cancelled(&env, id, &sub.payer);
         Ok(())
@@ -258,20 +303,37 @@ impl StellarSendContract {
             }
         }
 
+        let use_prepaid = sub.prepaid_balance >= sub.amount;
+        if use_prepaid {
+            sub.prepaid_balance = sub
+                .prepaid_balance
+                .checked_sub(sub.amount)
+                .ok_or(StellarSendError::ArithmeticOverflow)?;
+        }
+
         env.storage().persistent().set(&(KEY_SUB, id), &sub);
 
         let token_client = token::Client::new(&env, &sub.token);
-        let spender = env.current_contract_address();
+        let contract_addr = env.current_contract_address();
 
-        if fee_amount > 0 {
-            token_client.transfer_from(&spender, &sub.payer, &config.fee_collector, &fee_amount);
-        }
-        // Guard mirrors the fee leg above: skip a zero-amount transfer_from to
-        // the recipient when net_amount == 0 (reachable if fee_bps were ever
-        // 100%).  The subscription state update and event are still emitted —
-        // a fully-fee'd execution is a valid, if unusual, outcome, not an error.
-        if net_amount > 0 {
-            token_client.transfer_from(&spender, &sub.payer, &sub.recipient, &net_amount);
+        if use_prepaid {
+            if fee_amount > 0 {
+                token_client.transfer(&contract_addr, &config.fee_collector, &fee_amount);
+            }
+            if net_amount > 0 {
+                token_client.transfer(&contract_addr, &sub.recipient, &net_amount);
+            }
+        } else {
+            if fee_amount > 0 {
+                token_client.transfer_from(&contract_addr, &sub.payer, &config.fee_collector, &fee_amount);
+            }
+            // Guard mirrors the fee leg above: skip a zero-amount transfer_from to
+            // the recipient when net_amount == 0 (reachable if fee_bps were ever
+            // 100%).  The subscription state update and event are still emitted —
+            // a fully-fee'd execution is a valid, if unusual, outcome, not an error.
+            if net_amount > 0 {
+                token_client.transfer_from(&contract_addr, &sub.payer, &sub.recipient, &net_amount);
+            }
         }
 
         crate::events::emit_subscription_executed(

@@ -39,6 +39,7 @@ impl StellarSendContract {
         let config = Self::load_config(&env)?;
 
         // Validate every leg before touching any balance.
+        let mut seen: Vec<Address> = Vec::new(&env);
         for (recipient, amount) in payments.iter() {
             if amount <= 0 {
                 return Err(StellarSendError::InvalidAmount);
@@ -46,6 +47,10 @@ impl StellarSendContract {
             if recipient == from {
                 return Err(StellarSendError::SelfPaymentNotAllowed);
             }
+            if seen.contains(&recipient) {
+                return Err(StellarSendError::DuplicateRecipient);
+            }
+            seen.push_back(recipient);
         }
 
         let mut records: Vec<PaymentRecord> = Vec::new(&env);

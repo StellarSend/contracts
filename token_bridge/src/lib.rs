@@ -50,6 +50,7 @@ const KEY_ADMIN: Symbol = symbol_short!("ADMIN");
 const KEY_UNDER: Symbol = symbol_short!("UNDER");
 const KEY_INIT: Symbol = symbol_short!("INIT");
 const KEY_WBAL: Symbol = symbol_short!("WBAL");
+const KEY_ALLOW: Symbol = symbol_short!("ALLOW");
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -72,6 +73,8 @@ pub enum TokenBridgeError {
     /// input) since this is a mismatch discovered only after actually
     /// measuring the transfer's real effect (#54).
     UnderlyingTransferShortfall = 7,
+    /// The underlying token is not on the bridge allowlist (#89).
+    TokenNotAllowed = 8,
 }
 
 // ---------------------------------------------------------------------------
@@ -118,8 +121,38 @@ impl TokenBridgeContract {
 
         env.storage().instance().set(&KEY_ADMIN, &admin);
         env.storage().instance().set(&KEY_UNDER, &underlying_token);
+        env.storage().instance().set(&(KEY_ALLOW, underlying_token), &true);
         env.storage().instance().set(&KEY_INIT, &true);
         Ok(())
+    }
+
+    /// Add or remove a token from the bridge allowlist (admin only).
+    pub fn set_token_allowed(
+        env: Env,
+        admin: Address,
+        token: Address,
+        allowed: bool,
+    ) -> Result<(), TokenBridgeError> {
+        Self::assert_initialized(&env)?;
+        admin.require_auth();
+        let stored_admin: Address = env
+            .storage()
+            .instance()
+            .get(&KEY_ADMIN)
+            .ok_or(TokenBridgeError::NotInitialized)?;
+        if admin != stored_admin {
+            return Err(TokenBridgeError::Unauthorized);
+        }
+        env.storage().instance().set(&(KEY_ALLOW, token), &allowed);
+        Ok(())
+    }
+
+    /// Check whether a token is currently allowlisted for wrapping.
+    pub fn is_token_allowed(env: Env, token: Address) -> bool {
+        env.storage()
+            .instance()
+            .get(&(KEY_ALLOW, token))
+            .unwrap_or(false)
     }
 
     // -----------------------------------------------------------------------
@@ -149,6 +182,10 @@ impl TokenBridgeContract {
             .instance()
             .get(&KEY_UNDER)
             .ok_or(TokenBridgeError::NotInitialized)?;
+
+        if !Self::is_token_allowed(env.clone(), underlying.clone()) {
+            return Err(TokenBridgeError::TokenNotAllowed);
+        }
 
         let token_client = token::Client::new(&env, &underlying);
         let contract_address = env.current_contract_address();

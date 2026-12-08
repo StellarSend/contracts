@@ -329,3 +329,34 @@ fn test_one_users_fee_on_transfer_wrap_cannot_drain_the_pool_for_another_user() 
         Err(Ok(TokenBridgeError::InsufficientWrappedBalance))
     );
 }
+
+#[test]
+fn test_wrap_enforces_token_allowlist() {
+    let (env, client, admin, underlying, token_admin) = setup();
+    client.initialize(&admin, &underlying);
+    let user = Address::generate(&env);
+    let outsider = Address::generate(&env);
+    mint(&env, &underlying, &token_admin, &user, 1_000);
+
+    // Underlying token is allowlisted on initialize.
+    assert!(client.is_token_allowed(&underlying));
+
+    // Non-admin cannot modify allowlist.
+    assert_eq!(
+        client.try_set_token_allowed(&outsider, &underlying, &false),
+        Err(Ok(TokenBridgeError::Unauthorized))
+    );
+
+    // Admin removes token from allowlist -> wrap must reject with TokenNotAllowed.
+    client.set_token_allowed(&admin, &underlying, &false);
+    assert!(!client.is_token_allowed(&underlying));
+    assert_eq!(
+        client.try_wrap(&user, &500i128),
+        Err(Ok(TokenBridgeError::TokenNotAllowed))
+    );
+
+    // Re-allowing lets wrap succeed.
+    client.set_token_allowed(&admin, &underlying, &true);
+    assert_eq!(client.wrap(&user, &500i128), 500);
+}
+

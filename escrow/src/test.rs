@@ -192,3 +192,63 @@ fn test_double_release_fails() {
     let result = client.try_release_escrow(&id, &beneficiary);
     assert_eq!(result, Err(Ok(EscrowError::AlreadyReleased)));
 }
+
+#[test]
+fn test_arbiter_release_requires_beneficiary_auth() {
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    use soroban_sdk::IntoVal;
+
+    let (env, client, token, _token_admin) = setup();
+    let depositor = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+    let arbiter = Address::generate(&env);
+    mint(&env, &token, &depositor, 1_000);
+
+    let unlock_time = env.ledger().timestamp() + 10_000;
+    let id = client.create_escrow(
+        &depositor,
+        &beneficiary,
+        &token,
+        &500i128,
+        &unlock_time,
+        &Some(arbiter.clone()),
+    );
+
+    // Only arbiter signs (beneficiary does NOT co-sign) -> must fail auth.
+    env.mock_auths(&[MockAuth {
+        address: &arbiter,
+        invoke: &MockAuthInvoke {
+            contract: &client.address,
+            fn_name: "release_escrow",
+            args: (id, &arbiter).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    let res = client.try_release_escrow(&id, &arbiter);
+    assert!(res.is_err());
+
+    // Both arbiter and beneficiary sign -> succeeds.
+    env.mock_auths(&[
+        MockAuth {
+            address: &arbiter,
+            invoke: &MockAuthInvoke {
+                contract: &client.address,
+                fn_name: "release_escrow",
+                args: (id, &arbiter).into_val(&env),
+                sub_invokes: &[],
+            },
+        },
+        MockAuth {
+            address: &beneficiary,
+            invoke: &MockAuthInvoke {
+                contract: &client.address,
+                fn_name: "release_escrow",
+                args: (id, &arbiter).into_val(&env),
+                sub_invokes: &[],
+            },
+        },
+    ]);
+    client.release_escrow(&id, &arbiter);
+    assert_eq!(TokenClient::new(&env, &token).balance(&beneficiary), 500);
+}
+
