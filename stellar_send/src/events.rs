@@ -66,6 +66,28 @@ pub fn emit_fee_updated(env: &Env, old_fee_bps: u32, new_fee_bps: u32) {
 }
 
 // ---------------------------------------------------------------------------
+// Pause / Unpause — emitted when admin toggles emergency pause
+// ---------------------------------------------------------------------------
+
+/// Publish a `ContractPaused` event.
+///
+/// Topics : ["paused", admin]
+/// Data   : (true,)
+pub fn emit_contract_paused(env: &Env, admin: &Address) {
+    let topics = (symbol_short!("paused"), admin.clone());
+    env.events().publish(topics, (true,));
+}
+
+/// Publish a `ContractUnpaused` event.
+///
+/// Topics : ["unpaused", admin]
+/// Data   : (false,)
+pub fn emit_contract_unpaused(env: &Env, admin: &Address) {
+    let topics = (symbol_short!("unpaused"), admin.clone());
+    env.events().publish(topics, (false,));
+}
+
+// ---------------------------------------------------------------------------
 // Subscriptions
 // ---------------------------------------------------------------------------
 

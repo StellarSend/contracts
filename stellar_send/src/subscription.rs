@@ -138,6 +138,8 @@ impl StellarSendContract {
     ) -> Result<u64, StellarSendError> {
         payer.require_auth();
 
+        Self::load_active_config(&env)?;
+
         if amount <= 0 {
             return Err(StellarSendError::InvalidAmount);
         }
@@ -193,6 +195,7 @@ impl StellarSendContract {
     /// Cancel a subscription.  Only the payer may cancel.  Idempotent calls
     /// on an already-cancelled subscription return `SubscriptionInactive`.
     pub fn cancel_subscription(env: Env, id: u64) -> Result<(), StellarSendError> {
+        Self::load_active_config(&env)?;
         let mut sub = Self::load_subscription(&env, id)?;
         sub.payer.require_auth();
 
@@ -219,6 +222,7 @@ impl StellarSendContract {
     /// any further call returns `SubscriptionInactive`.
     pub fn execute_subscription(env: Env, id: u64) -> Result<i128, StellarSendError> {
         let _guard = crate::reentrancy::ReentrancyGuard::new(&env);
+        let config = Self::load_active_config(&env)?;
         let mut sub = Self::load_subscription(&env, id)?;
 
         if !sub.active {
@@ -235,7 +239,6 @@ impl StellarSendContract {
             }
         }
 
-        let config = Self::load_config(&env)?;
         let (fee_amount, net_amount) = Self::split_fee(sub.amount, config.fee_bps)?;
 
         // Advance the schedule by exactly one interval (not "now + interval")

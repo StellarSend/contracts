@@ -210,6 +210,37 @@ impl StellarSendContract {
         Ok(())
     }
 
+    /// Pause all operational entry points in an emergency. Only the admin may call this.
+    pub fn pause(env: Env) -> Result<(), StellarSendError> {
+        let mut config = Self::load_config(&env)?;
+        config.admin.require_auth();
+
+        if config.active {
+            config.active = false;
+            env.storage().instance().set(&KEY_CONFIG, &config);
+            events::emit_contract_paused(&env, &config.admin);
+        }
+        Ok(())
+    }
+
+    /// Resume normal operations after an emergency pause. Only the admin may call this.
+    pub fn unpause(env: Env) -> Result<(), StellarSendError> {
+        let mut config = Self::load_config(&env)?;
+        config.admin.require_auth();
+
+        if !config.active {
+            config.active = true;
+            env.storage().instance().set(&KEY_CONFIG, &config);
+            events::emit_contract_unpaused(&env, &config.admin);
+        }
+        Ok(())
+    }
+
+    /// Return `true` when the contract is currently paused.
+    pub fn is_paused(env: Env) -> Result<bool, StellarSendError> {
+        Ok(!Self::load_config(&env)?.active)
+    }
+
     // -----------------------------------------------------------------------
     // Payments
     // -----------------------------------------------------------------------
@@ -239,7 +270,7 @@ impl StellarSendContract {
         // Authorise the sender.
         from.require_auth();
 
-        let config = Self::load_config(&env)?;
+        let config = Self::load_active_config(&env)?;
 
         if amount <= 0 {
             return Err(StellarSendError::InvalidAmount);
@@ -313,7 +344,7 @@ impl StellarSendContract {
     ) -> Result<i128, StellarSendError> {
         from.require_auth();
 
-        let config = Self::load_config(&env)?;
+        let config = Self::load_active_config(&env)?;
 
         if send_amount <= 0 {
             return Err(StellarSendError::InvalidAmount);
@@ -442,6 +473,15 @@ impl StellarSendContract {
             .instance()
             .get(&KEY_CONFIG)
             .ok_or(StellarSendError::NotInitialized)
+    }
+
+    /// Load the contract configuration and reject operations while paused.
+    fn load_active_config(env: &Env) -> Result<ContractConfig, StellarSendError> {
+        let config = Self::load_config(env)?;
+        if !config.active {
+            return Err(StellarSendError::ContractPaused);
+        }
+        Ok(config)
     }
 
     /// Increment and return the per-sender payment sequence counter.

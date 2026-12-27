@@ -86,9 +86,9 @@ impl StellarSendContract {
         }
 
         // Lock in the fee rate this invoice was priced against.  This also
-        // guarantees the contract is initialized before any request can be
-        // created.
-        let config = Self::load_config(&env)?;
+        // guarantees the contract is initialized and active before any request
+        // can be created.
+        let config = Self::load_active_config(&env)?;
 
         let id = Self::next_req_id(&env);
         let request = PaymentRequest {
@@ -121,6 +121,7 @@ impl StellarSendContract {
     ) -> Result<i128, StellarSendError> {
         payer.require_auth();
 
+        let config = Self::load_active_config(&env)?;
         let mut request = Self::load_request(&env, request_id)?;
 
         match request.status {
@@ -141,7 +142,6 @@ impl StellarSendContract {
 
         // The fee collector is read from the live config (it is where the fee
         // must go *now*), but the rate itself is the one locked on the request.
-        let config = Self::load_config(&env)?;
         let (fee_amount, net_amount) = Self::split_fee(request.amount, request.fee_bps)?;
 
         request.status = PaymentRequestStatus::Fulfilled;
@@ -174,6 +174,7 @@ impl StellarSendContract {
     /// Cancel an open payment request.  Only the original requester may do
     /// this; a fulfilled request cannot be cancelled retroactively.
     pub fn cancel_payment_request(env: Env, request_id: u64) -> Result<(), StellarSendError> {
+        Self::load_active_config(&env)?;
         let mut request = Self::load_request(&env, request_id)?;
         request.requester.require_auth();
 

@@ -74,4 +74,8 @@ pub enum StellarSendError {
     /// sequence number, or querying before the transaction that would
     /// have created it has confirmed).
     PaymentRecordNotFound = 25,
+
+    // -- Emergency pause (#163) ------------------------------------------
+    /// The contract has been paused by the admin and is not accepting operations.
+    ContractPaused = 26,
 }

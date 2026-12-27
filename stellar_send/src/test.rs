@@ -1701,3 +1701,174 @@ fn test_execute_subscription_at_max_fee_skips_zero_net_transfer() {
     // Payer debited full 1_000 gross (fee + net legs combined).
     assert_eq!(token_client.balance(&payer), 9_000);
 }
+
+#[test]
+fn test_pause_blocks_all_operations_and_unpause_resumes() {
+    let (env, client, admin, fee_collector, token, token_admin) = setup();
+    client.initialize(&admin, &100u32, &fee_collector);
+    assert!(!client.is_paused());
+
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    mint(&env, &token, &token_admin, &sender, 10_000);
+
+    let token_client = TokenClient::new(&env, &token);
+    token_client.approve(
+        &sender,
+        &client.address,
+        &10_000i128,
+        &(env.ledger().sequence() + 1_000),
+    );
+
+    // Pre-create a payment request and subscription before pausing so we can test
+    // fulfill/cancel/execute while paused.
+    let now = env.ledger().timestamp();
+    let req_id = client.create_payment_request(
+        &recipient,
+        &Some(sender.clone()),
+        &token,
+        &500i128,
+        &String::from_str(&env, "inv"),
+        &(now + 1_000),
+    );
+    let sub_id = client.create_subscription(
+        &sender,
+        &recipient,
+        &token,
+        &500i128,
+        &600u64,
+        &now,
+        &None,
+        &None,
+    );
+
+    // Pause contract as admin.
+    client.pause();
+    assert!(client.is_paused());
+    assert!(!client.get_config().active);
+
+    // All state-mutating operations must return ContractPaused.
+    assert_eq!(
+        client.try_send_payment(
+            &sender,
+            &recipient,
+            &token,
+            &100i128,
+            &String::from_str(&env, "blocked"),
+        ),
+        Err(Ok(StellarSendError::ContractPaused))
+    );
+    assert_eq!(
+        client.try_send_path_payment(
+            &sender,
+            &recipient,
+            &token,
+            &100i128,
+            &token,
+            &90i128,
+            &soroban_sdk::Vec::new(&env),
+        ),
+        Err(Ok(StellarSendError::ContractPaused))
+    );
+    assert_eq!(
+        client.try_send_batch_payment(
+            &sender,
+            &token,
+            &soroban_sdk::vec![&env, (recipient.clone(), 100i128)],
+        ),
+        Err(Ok(StellarSendError::ContractPaused))
+    );
+    assert_eq!(
+        client.try_create_payment_request(
+            &recipient,
+            &None,
+            &token,
+            &100i128,
+            &String::from_str(&env, "blocked"),
+            &(now + 1_000),
+        ),
+        Err(Ok(StellarSendError::ContractPaused))
+    );
+    assert_eq!(
+        client.try_fulfill_payment_request(&req_id, &sender),
+        Err(Ok(StellarSendError::ContractPaused))
+    );
+    assert_eq!(
+        client.try_cancel_payment_request(&req_id),
+        Err(Ok(StellarSendError::ContractPaused))
+    );
+    assert_eq!(
+        client.try_create_subscription(
+            &sender,
+            &recipient,
+            &token,
+            &100i128,
+            &600u64,
+            &now,
+            &None,
+            &None,
+        ),
+        Err(Ok(StellarSendError::ContractPaused))
+    );
+    assert_eq!(
+        client.try_execute_subscription(&sub_id),
+        Err(Ok(StellarSendError::ContractPaused))
+    );
+    assert_eq!(
+        client.try_cancel_subscription(&sub_id),
+        Err(Ok(StellarSendError::ContractPaused))
+    );
+
+    // Read-only queries continue to work while paused.
+    assert_eq!(client.get_sequence(&sender), 0);
+
+    // Unpause resumes normal operation.
+    client.unpause();
+    assert!(!client.is_paused());
+    assert!(client.get_config().active);
+
+    let record = client.send_payment(
+        &sender,
+        &recipient,
+        &token,
+        &1_000i128,
+        &String::from_str(&env, "resumed"),
+    );
+    assert_eq!(record.net_amount, 990);
+    assert_eq!(record.fee_amount, 10);
+}
+
+#[test]
+fn test_pause_and_unpause_require_admin_auth() {
+    let env = Env::default();
+    let contract_id = env.register_contract(None, StellarSendContract);
+    let client = StellarSendContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let fee_collector = Address::generate(&env);
+
+    // Authorize only initialize as admin, then clear mocked auths.
+    env.mock_all_auths();
+    client.initialize(&admin, &100u32, &fee_collector);
+
+    // Without admin auth, pause must fail.
+    env.set_auths(&[]);
+    assert!(
+        client.try_pause().is_err(),
+        "pause must require admin authorization"
+    );
+    assert!(!client.is_paused());
+
+    // Pause with admin auth, then verify unpause also requires admin auth.
+    env.mock_all_auths();
+    client.pause();
+    assert!(client.is_paused());
+
+    env.set_auths(&[]);
+    assert!(
+        client.try_unpause().is_err(),
+        "unpause must require admin authorization"
+    );
+    assert!(client.is_paused());
+}
+

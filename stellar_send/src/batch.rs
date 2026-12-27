@@ -36,7 +36,7 @@ impl StellarSendContract {
             return Err(StellarSendError::EmptyBatch);
         }
 
-        let config = Self::load_config(&env)?;
+        let config = Self::load_active_config(&env)?;
 
         // Validate every leg before touching any balance.
         for (recipient, amount) in payments.iter() {
