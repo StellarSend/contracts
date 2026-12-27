@@ -1701,3 +1701,112 @@ fn test_execute_subscription_at_max_fee_skips_zero_net_transfer() {
     // Payer debited full 1_000 gross (fee + net legs combined).
     assert_eq!(token_client.balance(&payer), 9_000);
 }
+
+#[test]
+fn test_send_payment_emits_diagnostic_event_on_not_initialized() {
+    use soroban_sdk::testutils::Logs;
+
+    let (env, client, _admin, _fee_collector, token, _token_admin) = setup();
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    let result = client.try_send_payment(
+        &sender,
+        &recipient,
+        &token,
+        &100i128,
+        &String::from_str(&env, "uninit"),
+    );
+    assert_eq!(result, Err(Ok(StellarSendError::NotInitialized)));
+
+    let logs = env.logs().all();
+    assert!(
+        logs.iter()
+            .any(|entry| entry.contains("pay_fail") && entry.contains("2")),
+        "expected diagnostic pay_fail log with NotInitialized code (2), got: {logs:?}"
+    );
+}
+
+#[test]
+fn test_send_payment_emits_diagnostic_event_on_invalid_amount() {
+    use soroban_sdk::testutils::Logs;
+
+    let (env, client, admin, fee_collector, token, _token_admin) = setup();
+    client.initialize(&admin, &100u32, &fee_collector);
+
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    let result = client.try_send_payment(
+        &sender,
+        &recipient,
+        &token,
+        &-50i128,
+        &String::from_str(&env, "neg"),
+    );
+    assert_eq!(result, Err(Ok(StellarSendError::InvalidAmount)));
+
+    let logs = env.logs().all();
+    assert!(
+        logs.iter()
+            .any(|entry| entry.contains("pay_fail") && entry.contains("-50") && entry.contains("4")),
+        "expected diagnostic pay_fail log with InvalidAmount code (4), got: {logs:?}"
+    );
+}
+
+#[test]
+fn test_send_payment_emits_diagnostic_event_on_insufficient_balance() {
+    use soroban_sdk::testutils::Logs;
+
+    let (env, client, admin, fee_collector, token, token_admin) = setup();
+    client.initialize(&admin, &100u32, &fee_collector);
+
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    mint(&env, &token, &token_admin, &sender, 50);
+
+    let result = client.try_send_payment(
+        &sender,
+        &recipient,
+        &token,
+        &500i128,
+        &String::from_str(&env, "too much"),
+    );
+    assert_eq!(result, Err(Ok(StellarSendError::InsufficientBalance)));
+    assert_eq!(client.get_sequence(&sender), 0);
+
+    let logs = env.logs().all();
+    assert!(
+        logs.iter()
+            .any(|entry| entry.contains("pay_fail") && entry.contains("500") && entry.contains("6")),
+        "expected diagnostic pay_fail log with InsufficientBalance code (6), got: {logs:?}"
+    );
+}
+
+#[test]
+fn test_send_payment_emits_diagnostic_event_on_arithmetic_overflow() {
+    use soroban_sdk::testutils::Logs;
+
+    let (env, client, admin, fee_collector, token, _token_admin) = setup();
+    client.initialize(&admin, &100u32, &fee_collector);
+
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    let result = client.try_send_payment(
+        &sender,
+        &recipient,
+        &token,
+        &i128::MAX,
+        &String::from_str(&env, "overflow"),
+    );
+    assert_eq!(result, Err(Ok(StellarSendError::ArithmeticOverflow)));
+
+    let logs = env.logs().all();
+    assert!(
+        logs.iter()
+            .any(|entry| entry.contains("pay_fail") && entry.contains("9")),
+        "expected diagnostic pay_fail log with ArithmeticOverflow code (9), got: {logs:?}"
+    );
+}
+

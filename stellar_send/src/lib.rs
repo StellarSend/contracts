@@ -239,14 +239,48 @@ impl StellarSendContract {
         // Authorise the sender.
         from.require_auth();
 
-        let config = Self::load_config(&env)?;
+        let config = match Self::load_config(&env) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                events::emit_payment_failed(&env, &from, &to, &token, amount, err);
+                return Err(err);
+            }
+        };
 
         if amount <= 0 {
+            events::emit_payment_failed(
+                &env,
+                &from,
+                &to,
+                &token,
+                amount,
+                StellarSendError::InvalidAmount,
+            );
             return Err(StellarSendError::InvalidAmount);
         }
 
         // Calculate fee and net amounts.
-        let (fee_amount, net_amount) = Self::split_fee(amount, config.fee_bps)?;
+        let (fee_amount, net_amount) = match Self::split_fee(amount, config.fee_bps) {
+            Ok(split) => split,
+            Err(err) => {
+                events::emit_payment_failed(&env, &from, &to, &token, amount, err);
+                return Err(err);
+            }
+        };
+
+        // Obtain a token client and verify balance before mutating storage or transferring.
+        let token_client = token::Client::new(&env, &token);
+        if token_client.balance(&from) < amount {
+            events::emit_payment_failed(
+                &env,
+                &from,
+                &to,
+                &token,
+                amount,
+                StellarSendError::InsufficientBalance,
+            );
+            return Err(StellarSendError::InsufficientBalance);
+        }
 
         // Build and store the payment record.
         let seq = Self::next_seq(&env, &from);
@@ -263,9 +297,6 @@ impl StellarSendContract {
         // Key: (from_address, sequence_number)
         let key = (from.clone(), seq);
         env.storage().persistent().set(&key, &record);
-
-        // Obtain a token client.
-        let token_client = token::Client::new(&env, &token);
 
         // Transfer fee to the fee-collector contract.
         if fee_amount > 0 {

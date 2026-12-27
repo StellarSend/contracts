@@ -1,4 +1,6 @@
-use soroban_sdk::{symbol_short, Address, Env, String};
+use soroban_sdk::{log, symbol_short, Address, Env, String};
+
+use crate::StellarSendError;
 
 // ---------------------------------------------------------------------------
 // PaymentSent — emitted after a successful direct payment
@@ -20,6 +22,42 @@ pub fn emit_payment_sent(
     let topics = (symbol_short!("pay_sent"), from.clone(), to.clone());
     let data = (token.clone(), net_amount, fee_amount, memo.clone());
     env.events().publish(topics, data);
+}
+
+// ---------------------------------------------------------------------------
+// PaymentFailed — diagnostic event emitted when send_payment fails
+// ---------------------------------------------------------------------------
+
+/// Publish a diagnostic `PaymentFailed` event before returning an error.
+///
+/// Topics : ["pay_fail", from, to]
+/// Data   : (token, amount, error_code)
+///
+/// On Soroban, returning `Err(...)` rolls back committed contract events while
+/// retaining host diagnostic events in transaction/simulation metadata.
+/// Emitting both a structured `pay_fail` event and a `log!` diagnostic event
+/// ensures failure diagnostics are always observable.
+pub fn emit_payment_failed(
+    env: &Env,
+    from: &Address,
+    to: &Address,
+    token: &Address,
+    amount: i128,
+    error: StellarSendError,
+) {
+    let error_code = error as u32;
+    let topics = (symbol_short!("pay_fail"), from.clone(), to.clone());
+    let data = (token.clone(), amount, error_code);
+    env.events().publish(topics, data);
+    log!(
+        env,
+        "pay_fail",
+        from.clone(),
+        to.clone(),
+        token.clone(),
+        amount,
+        error_code
+    );
 }
 
 // ---------------------------------------------------------------------------
